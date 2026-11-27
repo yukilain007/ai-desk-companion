@@ -28,6 +28,7 @@ A palm-sized round screen with a living face. Keep it on your desk at home, take
 - Timers (up to 4) and alarms (up to 3, stored on the board, survive power loss)
 - Reminds you to go to bed, and nags again if you're still up late
 - On battery: screen off (light sleep) after 20 s of inactivity, deep sleep (mic and gyro off) after 5 min; at night deep sleep also turns WiFi off, waking it for 90 s every 20 min to fetch messages
+- Pocket mode: a short press of the power key locks it (a falling two-note chime), and on battery it also locks itself after the screen has been covered for 20 s. While locked the screen, mic and gyro are off and it ignores touch, motion and the BOOT key, so walking around with fabric rubbing the screen no longer keeps waking it. Another short press, plugging it in, or an alarm or incoming call unlocks it (a rising chime). Long-press still powers it off
 - If an alarm is set for the morning but it isn't plugged in, it tells you: when you unplug it, when it has less than about an hour and a half left, and at bedtime
 
 **When online**
@@ -177,6 +178,7 @@ Three ways:
 | `D` / `Dn` | Enter deep sleep now / treat it as night (WiFi off) |
 | `O` | Draw a fortune (no shaking needed) |
 | `G?` / `G!` | Bluetooth status / restart advertising |
+| `K` | Toggle pocket mode (same as a short press of the power key) |
 
 ---
 
@@ -187,6 +189,7 @@ Three ways:
   - Night-time savings (WiFi off, gyro off, slower Bluetooth connection interval in deep sleep) are in, but **they barely help**: measured in Nov 2026, it drops about 9.4% per hour at night (vs. 8–10% before) and still runs out roughly 6 hours after unplugging at full charge
   - Also tried in Nov 2026 (not in this repo): stopping the audio codecs' clock in deep sleep. Unplugged at full charge during the day, it was awake for only 8 minutes in total and in deep sleep the rest of the time, and **still ran out after about 6 hours**
   - Conclusion: even with the screen off, the CPU and WiFi stay powered and never really sleep. The power management that lets the CPU nap when idle without dropping WiFi (`CONFIG_PM_ENABLE`) is disabled in the prebuilt arduino-esp32 libraries. Going further means either rebuilding those libraries with it enabled, or dropping WiFi and Bluetooth when idle and waking periodically to fetch messages (messages arrive late). Neither is done here: **treat it as a plugged-in desk device, and switch it off when you carry it around unused**
+  - Nov 2026: added pocket mode (see "What it does" above), so it no longer gets woken by walking and fabric in a pocket, keeping the screen and mic on. In practice it no longer gets falsely woken in a pocket; how much longer the battery lasts has not been measured yet
 - **Voice bridge is macOS-only**; Windows / Linux need changes (mainly launchd and finding the Mac on the network)
 - **Mandarin-only speech recognition** (whisper set to Chinese); English names are caught by re-recognizing the start of each sentence in English
 - About 70 KB of free heap (Bluetooth takes a lot); keep an eye on it when adding bigger features

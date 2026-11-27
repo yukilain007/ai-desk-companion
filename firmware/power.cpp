@@ -22,6 +22,18 @@ void powerBegin() {
   uint8_t before = pmu.getPowerKeyPressOnTime();
   pmu.setPowerKeyPressOnTime(XPOWERS_POWERON_2S);
   logf("pmu ok (power-on press: %d -> %d)\n", before, pmu.getPowerKeyPressOnTime());
+  // 只开"电源键短按"这一个中断标志（中断脚没接，靠轮询读状态）
+  pmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
+  pmu.clearIrqStatus();
+  pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ);
+}
+
+bool powerKeyShort() {
+  if (!pmuOk) return false;
+  pmu.getIrqStatus();
+  bool s = pmu.isPekeyShortPressIrq();
+  if (s) pmu.clearIrqStatus();
+  return s;
 }
 
 PowerState powerRead() {

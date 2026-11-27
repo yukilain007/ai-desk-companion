@@ -12,3 +12,4 @@ struct PowerState {
 
 void powerBegin();
 PowerState powerRead();
+bool powerKeyShort();  // 电源键被短按过（读后清零）：用来开关口袋模式

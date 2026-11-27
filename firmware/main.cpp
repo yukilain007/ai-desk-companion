@@ -115,6 +115,11 @@ bool faceDownSleep = false;  // 屏幕扣着睡的（翻过来才醒，不走早
 bool listening = false;  // 听见你在说话
 bool pttActive = false;  // 按住 BOOT 键在说话
 bool covered = false;    // 被捂住眼睛
+// 口袋模式：短按电源键开关；用电池时被盖住 20 秒也会自己进。
+// 关屏、关麦克风，不理触摸、晃动、BOOT 键，只等电源键、插电、闹钟或来电。放荷包里不会被布料和走路一直叫醒
+bool pocketMode = false;
+void enterPocket(uint32_t now, bool autoIn);
+void exitPocket(uint32_t now, const char *why);
 bool touchIsDown = false;  // 手指/手掌还在屏幕上（触摸那段每帧更新）
 uint32_t coveredSince = 0;
 const int PTT_PIN = 0;   // BOOT 键
@@ -829,6 +834,10 @@ void playStartle() {  // 很短的"！"：音调一下蹿上去
 
 void stepMotion(uint32_t now) {
   if (!mot.ok) return;
+  if (pocketMode) {  // 荷包里走路：晃动、拿起、摇、掉都不算
+    mot.pickedUp = mot.shaken = mot.dropped = mot.landed = mot.dizzy = false;
+    return;
+  }
   if (mot.faceDown && !faceDownSleep) {
     faceDownSleep = true;
     setExpr(SLEEP);
@@ -1746,6 +1755,12 @@ void stepAncs(uint32_t now) {
 // 手掌盖住屏幕：闭眼"看不见了"；顺手把正在挂着的提醒收起（= 知道了）。
 // 松手：眨眼、脸一提、"找到你了"。晚上 10 点以后捂住超过 3 秒：直接晚安。
 void stepCover(uint32_t now) {
+  if (pocketMode) return;
+  // 用电池时一直被盖着 20 秒（布料贴着屏幕）：自己进口袋模式
+  if (covered && now - coveredSince > 20000 && bat.battery && !bat.usb && !alarmRinging && !callRinging) {
+    enterPocket(now, true);
+    return;
+  }
   // 芯片只在刚盖上时报"手掌"，之后当普通触摸点报：认出捂住以后，一直算捂着直到手离开屏幕
   bool nowCovered = (coverAt && now - coverAt < 400) || (covered && touchIsDown);
   if (nowCovered && !covered && alarmRinging) {  // 闹钟响着时捂住 = 再睡五分钟
@@ -1803,6 +1818,7 @@ void stepCover(uint32_t now) {
 // BOOT 键（GPIO0，按下为低）：按住说话，松开发给 Mac，不用叫名字（PTT_PIN 定义在文件前面）
 
 void stepPTT(uint32_t now) {
+  if (pocketMode) return;
   static uint8_t stable = 0;
   static bool last = false;
   bool raw = digitalRead(PTT_PIN) == LOW;
@@ -1839,7 +1855,7 @@ uint32_t nightNextWin = 0, nightWinEnd = 0;
 const uint32_t NIGHT_WIN_EVERY = 20UL * 60 * 1000, NIGHT_WIN_LEN = 90000;
 
 void wakeUp(uint32_t now) {
-  if (!lowPower) return;
+  if (!lowPower || pocketMode) return;
   if (deepSleep) {
     audioMicEnable(true);
     motionLowPower(false);
@@ -1863,7 +1879,52 @@ void noteActivity(uint32_t now) {
   wakeUp(now);
 }
 
+void goLight(uint32_t now) {  // 浅睡：关屏、停画、降频
+  if (lowPower) return;
+  lowPower = true;
+  sleptAt = now;
+  panel->setBrightness(0);
+  panel->displayOff();
+  setCpuFrequencyMhz(80);
+}
+
+void goDeep() {  // 深睡：再关麦克风、陀螺仪，WiFi 最省电
+  if (deepSleep) return;
+  deepSleep = true;
+  audioMicEnable(false);
+  motionLowPower(true);
+  ancsLowPower(true);
+  netSlowLoop = true;
+  wifi_mode_t wm;
+  if (esp_wifi_get_mode(&wm) == ESP_OK && wm != WIFI_MODE_NULL) esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+}
+
+void enterPocket(uint32_t now, bool autoIn) {
+  if (pocketMode) return;
+  playChime(880, 440, 0.25f, 0.3f);  // 往下走的一声：锁上了
+  covered = petting = pendingTap = readerOn = false;
+  if (knobMode) knobMode = false;
+  goLight(now);
+  goDeep();
+  pocketMode = true;
+  logf("pocket on (%s)\n", autoIn ? "auto" : "key");
+}
+
+void exitPocket(uint32_t now, const char *why) {
+  if (!pocketMode) return;
+  pocketMode = false;
+  noteActivity(now);
+  playChime(440, 880, 0.25f, 0.3f);  // 往上走的一声：醒了
+  logf("pocket off (%s)\n", why);
+}
+
 void stepLowPower(uint32_t now) {
+  if (pocketMode) {
+    bool onBat = (bat.battery && !bat.usb) || forceBattery;
+    if (!onBat) exitPocket(now, "usb");
+    else if (alarmRinging || callRinging) exitPocket(now, "alarm");
+    else return;
+  }
   // 醒着时：这些状态都算有动静
   // 睡着时：门槛高一点——说话要连续 0.5 秒、晃动要更明显（桌子被碰一下不算）
   static uint32_t voiceSince = 0;
@@ -1884,20 +1945,11 @@ void stepLowPower(uint32_t now) {
   bool onBattery = (bat.battery && !bat.usb) || forceBattery;
   if (!onBattery) { noteActivity(now); return; }
   if (!lowPower && now - lastActivity > SLEEP_AFTER_MS) {
-    lowPower = true;
-    sleptAt = now;
-    panel->setBrightness(0);
-    panel->displayOff();
-    setCpuFrequencyMhz(80);
+    goLight(now);
     logf("sleep (low power)\n");
   }
   if (lowPower && !deepSleep && now - sleptAt > DEEP_AFTER_MS) {
-    deepSleep = true;
-    audioMicEnable(false);
-    motionLowPower(true);
-    ancsLowPower(true);
-    netSlowLoop = true;
-    esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+    goDeep();
     logf("deep sleep\n");
   }
   // 夜里深睡：关 WiFi，定时开窗
@@ -2005,6 +2057,7 @@ void loop() {
       if (now - petStart > 3000) setExpr(SMILE, 3.5f);  // 摸得久了，松手露一下十一度
     }
   }
+  if (pocketMode) touchFlag = false;  // 口袋模式：触摸一律不理
   if (touchFlag) {
     touchFlag = false;
     int16_t x[2], y[2];
@@ -2071,6 +2124,9 @@ void loop() {
         startDraw(now);
       } else if (line[0] == 'G') {  // 蓝牙诊断：G? 看状态，G! 重新广播
         ancsDebug(line[1] == '!');
+      } else if (line[0] == 'K') {  // 调试：开关口袋模式（等于短按电源键）
+        if (pocketMode) exitPocket(now, "serial");
+        else enterPocket(now, false);
       } else if (line[0] == 'B') {
         forceBattery = !forceBattery;
         logf("force battery %d\n", forceBattery);
@@ -2151,6 +2207,16 @@ void loop() {
   stepTimers(now);
   stepAlarm(now);
   stepAncs(now);
+  {  // 电源键短按：开关口袋模式（每 150ms 读一次电源芯片）
+    static uint32_t pkAt = 0;
+    if (now - pkAt > 150) {
+      pkAt = now;
+      if (powerKeyShort()) {
+        if (pocketMode) exitPocket(now, "key");
+        else enterPocket(now, false);
+      }
+    }
+  }
   stepLowPower(now);
   if (lowPower) {  // 睡着：不画，少转几圈，省电
     delay(deepSleep ? 100 : 40);
